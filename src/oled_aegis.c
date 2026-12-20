@@ -1740,6 +1740,9 @@ void ShowSettingsDialog() {
 
 		ShowWindow(g_hSettingsDialog, SW_SHOW);
 		UpdateWindow(g_hSettingsDialog);
+		SetWindowPos(g_hSettingsDialog, HWND_TOPMOST, 0, 0, 0, 0,
+					 SWP_NOMOVE | SWP_NOSIZE);
+		SetForegroundWindow(g_hSettingsDialog);
 	}
 }
 
@@ -1851,18 +1854,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
 			memset(&g_app, 0, sizeof(g_app));
 			g_app.hWnd = hWnd;
 			g_app.isShuttingDown = 0;
-
-			g_hInstanceMutex = CreateMutexW(NULL, TRUE, L"OLEDAegis_SingleInstance");
-			if (GetLastError() == ERROR_ALREADY_EXISTS) {
-				MessageBoxW(NULL, L"OLED Aegis is already running", L"OLED Aegis", MB_OK | MB_ICONINFORMATION);
-				if (g_hInstanceMutex) {
-					CloseHandle(g_hInstanceMutex);
-					g_hInstanceMutex = NULL;
-				}
-				PostQuitMessage(0);
-				return -1;
-			}
-			// Keep mutex handle open for app lifetime to maintain single-instance lock
 
 			LoadTrayIcons();
 
@@ -2242,14 +2233,54 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
 	SetProcessDPIAware();
 
+	g_hInstanceMutex = CreateMutexW(NULL, TRUE, L"OLEDAegis_SingleInstance");
+	if (!g_hInstanceMutex) {
+		MessageBoxW(NULL, L"Unable to create the single-instance lock.", L"OLED Aegis", MB_OK | MB_ICONERROR);
+		return 1;
+	}
+
+	if (GetLastError() == ERROR_ALREADY_EXISTS) {
+		CloseHandle(g_hInstanceMutex);
+		g_hInstanceMutex = NULL;
+
+		HWND existingWindow = NULL;
+		for (int attempt = 0; attempt < 50 && !existingWindow; attempt++) {
+			existingWindow = FindWindowW(L"OLEDAegisWindow", NULL);
+			if (!existingWindow) Sleep(50);
+		}
+
+		if (existingWindow) {
+			DWORD existingProcessId = 0;
+			GetWindowThreadProcessId(existingWindow, &existingProcessId);
+			if (existingProcessId) AllowSetForegroundWindow(existingProcessId);
+			if (!PostMessageW(existingWindow, WM_COMMAND, IDM_SETTINGS, 0)) {
+				MessageBoxW(NULL, L"Could not open settings in the running OLED Aegis instance.",
+							L"OLED Aegis", MB_OK | MB_ICONERROR);
+			}
+		} else {
+			MessageBoxW(NULL, L"The running OLED Aegis instance could not be reached.",
+						L"OLED Aegis", MB_OK | MB_ICONERROR);
+		}
+		return 0;
+	}
+
 	WNDCLASSW wc = {0};
 	wc.lpfnWndProc = WndProc;
 	wc.hInstance = hInstance;
 	wc.lpszClassName = L"OLEDAegisWindow";
 
-	RegisterClassW(&wc);
+	if (!RegisterClassW(&wc)) {
+		CloseHandle(g_hInstanceMutex);
+		g_hInstanceMutex = NULL;
+		return 1;
+	}
 
 	HWND hWnd = CreateWindowExW(0, L"OLEDAegisWindow", APP_NAME, 0, 0, 0, 0, 0, NULL, NULL, hInstance, NULL);
+	if (!hWnd) {
+		CloseHandle(g_hInstanceMutex);
+		g_hInstanceMutex = NULL;
+		return 1;
+	}
 
 	MSG msg;
 	while (GetMessage(&msg, NULL, 0, 0)) {
